@@ -1060,7 +1060,72 @@ a {
 
 /* Print */
 @media print {
-  .v-header, .studio-controls, .card-head, .toast, .modal-bg { display: none !important; }
+  .v-header, .studio-controls, .card-head, .toast, .modal-bg, .v-loader { display: none !important; }
   .v-main, .studio-layout, .preview-stage { padding: 0 !important; margin: 0 !important; max-height: none !important; background: #fff !important; display: block !important; }
   .paper { max-width: 100% !important; box-shadow: none !important; border: none !important; }
+}
+
+/* ---------- 5s Splash Loader ---------- */
+.v-loader {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  background-color: var(--bg);
+  background-image: var(--bg-wash);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 1;
+  transition: opacity 0.4s ease;
+}
+
+.v-loader.leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.v-loader-inner {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.v-loader-logo {
+  animation: vPulse 1.6s ease-in-out infinite;
+  filter: drop-shadow(0 14px 28px rgba(17, 34, 31, 0.16));
+}
+
+.v-loader-sub {
+  margin-top: 6px;
+  font-size: 0.9rem;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.v-loader-bar {
+  width: 220px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--tray);
+  overflow: hidden;
+  margin-top: 20px;
+}
+
+.v-loader-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--ink) 0%, var(--seal) 100%);
+  animation: vFill 4.6s ease-out forwards;
+}
+
+@keyframes vPulse {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-6px) scale(1.04); }
+}
+
+@keyframes vFill {
+  0% { width: 0%; }
+  100% { width: 100%; }
 }

@@ -15,7 +15,7 @@ const ACCENT_COLORS = [
 ];
 
 const NAV_ITEMS = [
-  { id: "overview", label: "Overview" },
+  { id: "overview", label: "Home" },
   { id: "studio", label: "Studio" },
   { id: "history", label: "History" },
   { id: "profile", label: "Profile" }
@@ -76,10 +76,15 @@ function marginPx(margin) {
 
 export default function WebToPdfStudio() {
   const [view, setView] = useState("overview");
+  const [showLoader, setShowLoader] = useState(false);
+  const [loaderLeaving, setLoaderLeaving] = useState(false);
+  const [loaderText, setLoaderText] = useState("Getting things ready...");
+  const loaderTimers = useRef([]);
 
-  // Auth state (database stays strictly behind the scenes)
+  // Auth state
   const [user, setUser] = useState(null);
   const [authModal, setAuthModal] = useState(null);
+  const [pendingAction, setPendingAction] = useState(null);
 
   // History state
   const [exportsList, setExportsList] = useState([]);
@@ -94,13 +99,13 @@ export default function WebToPdfStudio() {
   const [webDoc, setWebDoc] = useState(null);
   const [includeWebImages, setIncludeWebImages] = useState(true);
 
-  const [imagesTitle, setImagesTitle] = useState("Image Collection");
+  const [imagesTitle, setImagesTitle] = useState("My Photos");
   const [images, setImages] = useState([]);
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef(null);
 
-  // PDF preferences
-  const [filename, setFilename] = useState("vellum-document");
+  // PDF settings
+  const [filename, setFilename] = useState("my-pdf");
   const [pageSize, setPageSize] = useState("a4");
   const [orientation, setOrientation] = useState("portrait");
   const [margin, setMargin] = useState("normal");
@@ -137,6 +142,27 @@ export default function WebToPdfStudio() {
     toastTimer.current = setTimeout(() => setToast(""), 2800);
   };
 
+  // Direct redirect to Sign Up / Sign In whenever logged-out user opens Studio / History / Profile
+  const goToProtected = (targetView, targetStudioMode) => {
+    if (!user) {
+      setPendingAction({ view: targetView, mode: targetStudioMode || null });
+      setAuthModal("register");
+      return;
+    }
+    if (targetStudioMode) setStudioMode(targetStudioMode);
+    setView(targetView);
+  };
+
+  // Require signup/signin before uploading photos or loading a link
+  const requireAuth = (msg = "Please sign up or sign in first.") => {
+    if (!user) {
+      showToast(msg);
+      setAuthModal("register");
+      return false;
+    }
+    return true;
+  };
+
   const syncUserIntoForms = (u) => {
     if (!u) return;
     setProfName(u.name || "");
@@ -159,24 +185,6 @@ export default function WebToPdfStudio() {
     setIncludeWebImages(d.includeWebImages ?? true);
   };
 
-  const loadGuestExports = () => {
-    try {
-      const raw = localStorage.getItem(GUEST_STORAGE_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      setExportsList(Array.isArray(parsed) ? parsed : []);
-    } catch {
-      setExportsList([]);
-    }
-  };
-
-  const saveGuestExports = (list) => {
-    try {
-      localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(list.slice(0, 50)));
-    } catch {
-      // ignore storage quota errors
-    }
-  };
-
   const loadUserExports = async () => {
     try {
       const res = await fetch("/api/exports");
@@ -186,6 +194,28 @@ export default function WebToPdfStudio() {
       setExportsList([]);
     }
   };
+
+  const triggerRedirectLoader = (nextView, nextMode, message = "Getting things ready...") => {
+    loaderTimers.current.forEach((t) => clearTimeout(t));
+    loaderTimers.current = [];
+    setLoaderText(message);
+    setLoaderLeaving(false);
+    setShowLoader(true);
+    const fadeT = setTimeout(() => setLoaderLeaving(true), 4600);
+    const doneT = setTimeout(() => {
+      setShowLoader(false);
+      setLoaderLeaving(false);
+    }, 5000);
+    loaderTimers.current = [fadeT, doneT];
+    if (nextMode) setStudioMode(nextMode);
+    if (nextView) setView(nextView);
+  };
+
+  useEffect(() => {
+    return () => {
+      loaderTimers.current.forEach((t) => clearTimeout(t));
+    };
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -197,10 +227,15 @@ export default function WebToPdfStudio() {
           syncUserIntoForms(data.user);
           await loadUserExports();
         } else {
-          loadGuestExports();
+          setExportsList([]);
+          try {
+            localStorage.removeItem(GUEST_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
         }
       } catch {
-        loadGuestExports();
+        setExportsList([]);
       }
     })();
     return () => {
@@ -213,7 +248,7 @@ export default function WebToPdfStudio() {
     const total = exportsList.length;
     const totalPages = exportsList.reduce((sum, e) => sum + (Number(e.pages) || 1), 0);
     const urlCount = exportsList.filter((e) => String(e.mode).toUpperCase().includes("URL")).length;
-    const imgCount = exportsList.filter((e) => String(e.mode).toUpperCase().includes("IMG") || String(e.mode).toUpperCase().includes("IMAGE")).length;
+    const imgCount = exportsList.filter((e) => String(e.mode).toUpperCase().includes("IMG") || String(e.mode).toUpperCase().includes("IMAGE") || String(e.mode).toUpperCase().includes("PHOTO")).length;
     const a4Count = exportsList.filter((e) => String(e.pageSize).toLowerCase().includes("a4")).length;
     const letterCount = exportsList.filter((e) => String(e.pageSize).toLowerCase().includes("letter")).length;
     return { total, totalPages, urlCount, imgCount, a4Count, letterCount };
@@ -224,7 +259,7 @@ export default function WebToPdfStudio() {
     return exportsList.filter((e) => {
       const modeUpper = String(e.mode || "").toUpperCase();
       if (modeFilter === "URL" && !modeUpper.includes("URL")) return false;
-      if (modeFilter === "IMAGES" && !modeUpper.includes("IMG") && !modeUpper.includes("IMAGE")) return false;
+      if (modeFilter === "IMAGES" && !modeUpper.includes("IMG") && !modeUpper.includes("IMAGE") && !modeUpper.includes("PHOTO")) return false;
       if (!q) return true;
       return (
         String(e.filename || "").toLowerCase().includes(q) ||
@@ -239,20 +274,39 @@ export default function WebToPdfStudio() {
     syncUserIntoForms(loggedInUser);
     setAuthModal(null);
     await loadUserExports();
+    if (pendingAction) {
+      const targetView = pendingAction.view;
+      const targetMode = pendingAction.mode;
+      setPendingAction(null);
+      const label =
+        targetView === "studio"
+          ? "Opening PDF Studio..."
+          : targetView === "history"
+          ? "Loading your history..."
+          : "Opening your profile...";
+      triggerRedirectLoader(targetView, targetMode, label);
+    } else {
+      triggerRedirectLoader("overview", null, "Signing you in...");
+    }
     showToast(message);
   };
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     setUser(null);
-    loadGuestExports();
+    setExportsList([]);
+    setWebDoc(null);
+    setImages([]);
+    setView("overview");
     showToast("Signed out.");
   };
 
   const handleFetchUrl = async (overrideUrl) => {
+    if (!requireAuth("Please sign up or sign in to use a website link.")) return;
+
     const target = (typeof overrideUrl === "string" ? overrideUrl : urlInput).trim();
     if (!target) {
-      setUrlError("Please enter a website URL.");
+      setUrlError("Please enter a website link.");
       return;
     }
     setUrlInput(target);
@@ -265,29 +319,36 @@ export default function WebToPdfStudio() {
         body: JSON.stringify({ url: target })
       });
       const data = await res.json();
+      if (res.status === 401) {
+        setAuthModal("register");
+        setUrlError(data.error || "Please sign up or sign in first.");
+        return;
+      }
       if (!res.ok) {
-        setUrlError(data.error || "Could not load this webpage.");
+        setUrlError(data.error || "Could not load this website.");
         return;
       }
       setWebDoc(data);
-      const cleanName = (data.title || data.hostname || "vellum-document")
+      const cleanName = (data.title || data.hostname || "my-pdf")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "")
         .slice(0, 48);
       if (cleanName) setFilename(cleanName);
-      showToast("Page ready for preview.");
+      showToast("Ready to download.");
     } catch {
-      setUrlError("Network error while loading page.");
+      setUrlError("Something went wrong. Please try again.");
     } finally {
       setFetchingUrl(false);
     }
   };
 
   const handleFilesSelected = (fileList) => {
+    if (!requireAuth("Please sign up or sign in to upload photos.")) return;
+
     const valid = Array.from(fileList || []).filter((f) => /^image\/(png|jpe?g|webp)$/i.test(f.type));
     if (!valid.length) {
-      showToast("Please choose PNG, JPG or WEBP images.");
+      showToast("Please pick PNG, JPG, or WEBP photos.");
       return;
     }
     valid.forEach((file) => {
@@ -322,36 +383,28 @@ export default function WebToPdfStudio() {
   };
 
   const recordExport = async (entry) => {
-    if (user) {
-      try {
-        const res = await fetch("/api/exports", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(entry)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setExportsList((prev) => [data.entry, ...prev]);
-          return;
-        }
-      } catch {
-        // silent fallback
+    if (!user) return;
+    try {
+      const res = await fetch("/api/exports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(entry)
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setExportsList((prev) => [data.entry, ...prev]);
       }
+    } catch {
+      // ignore save error
     }
-    const localEntry = {
-      id: `local-${Date.now()}`,
-      ...entry,
-      createdAt: new Date().toISOString()
-    };
-    const next = [localEntry, ...exportsList];
-    setExportsList(next);
-    saveGuestExports(next);
   };
 
   const handleDownloadPdf = async () => {
+    if (!requireAuth("Please sign up or sign in to download a PDF.")) return;
+
     if (studioMode === "url") {
       if (!webDoc || !webDoc.blocks?.length) {
-        showToast("Load a webpage first.");
+        showToast("Load a website link first.");
         return;
       }
       setExporting(true);
@@ -378,16 +431,16 @@ export default function WebToPdfStudio() {
           pageSize: `${pageSize.toUpperCase()} • ${orientation}`,
           sourceUrl: webDoc.url
         });
-        showToast(`Saved ${res.filename}`);
+        showToast(`Downloaded ${res.filename}`);
       } catch {
-        showToast("Could not create PDF. Please try again.");
+        showToast("Could not make PDF. Please try again.");
       } finally {
         setExporting(false);
         setExportProgress(0);
       }
     } else {
       if (!images.length) {
-        showToast("Add at least one image first.");
+        showToast("Add at least one photo first.");
         return;
       }
       setExporting(true);
@@ -404,14 +457,14 @@ export default function WebToPdfStudio() {
         });
         await recordExport({
           filename: res.filename,
-          mode: "Images",
+          mode: "Photos",
           pages: res.pages,
           pageSize: `${pageSize.toUpperCase()} • ${orientation}`,
           sourceUrl: ""
         });
-        showToast(`Saved ${res.filename}`);
+        showToast(`Downloaded ${res.filename}`);
       } catch {
-        showToast("Could not create PDF.");
+        showToast("Could not make PDF.");
       } finally {
         setExporting(false);
         setExportProgress(0);
@@ -420,36 +473,24 @@ export default function WebToPdfStudio() {
   };
 
   const handleDeleteExport = async (id) => {
-    if (user && !String(id).startsWith("local-")) {
-      try {
-        await fetch(`/api/exports?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-        setExportsList((prev) => prev.filter((e) => e.id !== id));
-        showToast("Removed from history.");
-      } catch {
-        showToast("Could not remove item.");
-      }
-    } else {
-      const next = exportsList.filter((e) => e.id !== id);
-      setExportsList(next);
-      saveGuestExports(next);
-      showToast("Removed from history.");
+    if (!user) return;
+    try {
+      await fetch(`/api/exports?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      setExportsList((prev) => prev.filter((e) => e.id !== id));
+      showToast("Deleted.");
+    } catch {
+      showToast("Could not delete item.");
     }
   };
 
   const handleClearAllExports = async () => {
-    if (!exportsList.length) return;
-    if (user) {
-      try {
-        await fetch("/api/exports", { method: "DELETE" });
-        setExportsList([]);
-        showToast("History cleared.");
-      } catch {
-        showToast("Could not clear history.");
-      }
-    } else {
+    if (!user || !exportsList.length) return;
+    try {
+      await fetch("/api/exports", { method: "DELETE" });
       setExportsList([]);
-      saveGuestExports([]);
       showToast("History cleared.");
+    } catch {
+      showToast("Could not clear history.");
     }
   };
 
@@ -477,14 +518,14 @@ export default function WebToPdfStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || "Could not save profile.");
+        showToast(data.error || "Could not save changes.");
         return;
       }
       setUser(data.user);
       syncUserIntoForms(data.user);
-      showToast("Profile & defaults saved.");
+      showToast("Settings saved.");
     } catch {
-      showToast("Network error while saving.");
+      showToast("Something went wrong.");
     } finally {
       setSavingProfile(false);
     }
@@ -493,7 +534,7 @@ export default function WebToPdfStudio() {
   const handleChangePassword = async (e) => {
     e.preventDefault();
     if (!curPass || newPass.length < 6) {
-      showToast("Enter current password and a 6+ char new password.");
+      showToast("Use at least 6 characters for new password.");
       return;
     }
     setSavingPass(true);
@@ -505,14 +546,14 @@ export default function WebToPdfStudio() {
       });
       const data = await res.json();
       if (!res.ok) {
-        showToast(data.error || "Could not update password.");
+        showToast(data.error || "Could not change password.");
         return;
       }
       setCurPass("");
       setNewPass("");
-      showToast("Password updated.");
+      showToast("Password changed.");
     } catch {
-      showToast("Network error.");
+      showToast("Something went wrong.");
     } finally {
       setSavingPass(false);
     }
@@ -527,8 +568,29 @@ export default function WebToPdfStudio() {
   const maxBar = Math.max(1, stats.total);
 
   return (
-    <div className="v-shell">
-      {/* Original Frosted Top-Ribbon Header (No bulky sidebar, zero DB info) */}
+    <>
+      {showLoader && (
+        <div
+          className={`v-loader ${loaderLeaving ? "leaving" : ""}`}
+          role="status"
+          aria-live="polite"
+          aria-label="Loading Vellum"
+        >
+          <div className="v-loader-inner">
+            <div className="v-loader-logo">
+              <VellumLogo size={64} />
+            </div>
+            <div className="brand-word" style={{ fontSize: "1.9rem", marginTop: 14 }}>
+              Vellum<span className="brand-dot">.</span>
+            </div>
+            <div className="v-loader-sub">{loaderText}</div>
+            <div className="v-loader-bar">
+              <div className="v-loader-fill" />
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="v-shell">
       <header className="v-header">
         <div className="v-header-inner">
           <button type="button" className="v-brand" onClick={() => setView("overview")}>
@@ -544,7 +606,7 @@ export default function WebToPdfStudio() {
                 key={item.id}
                 type="button"
                 className={`v-nav-btn ${view === item.id ? "active" : ""}`}
-                onClick={() => setView(item.id)}
+                onClick={() => (item.id === "overview" ? setView("overview") : goToProtected(item.id))}
               >
                 <span>{item.label}</span>
                 {item.id === "history" && exportsList.length > 0 && (
@@ -558,7 +620,7 @@ export default function WebToPdfStudio() {
             <button
               type="button"
               className="btn btn-seal btn-sm btn-pill"
-              onClick={() => setView("studio")}
+              onClick={() => goToProtected("studio")}
             >
               + New PDF
             </button>
@@ -588,43 +650,38 @@ export default function WebToPdfStudio() {
       </header>
 
       <main className="v-main">
-        {/* ===================== 1. OVERVIEW ===================== */}
+        {/* ===================== 1. HOME (OVERVIEW) ===================== */}
         {view === "overview" && (
           <>
             <section className="hero-sheet">
               <div>
                 <div className="hero-eyebrow">
                   <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--seal)" }} />
-                  Document Workshop
+                  Simple PDF Maker
                 </div>
                 <h1 className="hero-title">
                   {firstName
-                    ? `Welcome back, ${firstName}.`
-                    : "Turn any webpage into a crisp, archival PDF."}
+                    ? `Hi ${firstName}, ready to make a PDF?`
+                    : "Turn any website or photo into a clean PDF."}
                 </h1>
                 <p className="hero-sub">
-                  Vellum strips away clutter, ads, and broken links — leaving clean typography, balanced margins, and sharp images ready to download.
+                  Paste a website link or add your photos to make a neat, easy-to-read PDF in seconds.
+                  {!user && " Sign up first to upload photos or add links."}
                 </p>
                 <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className="btn btn-ink"
-                    onClick={() => {
-                      setStudioMode("url");
-                      setView("studio");
-                    }}
+                    onClick={() => goToProtected("studio", "url")}
                   >
-                    Convert a Webpage
+                    Website to PDF
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost"
-                    onClick={() => {
-                      setStudioMode("images");
-                      setView("studio");
-                    }}
+                    onClick={() => goToProtected("studio", "images")}
                   >
-                    Bundle Images
+                    Photos to PDF
                   </button>
                 </div>
               </div>
@@ -644,58 +701,58 @@ export default function WebToPdfStudio() {
 
             <section className="metric-grid">
               <div className="metric-card">
-                <div className="metric-label">Total Documents</div>
+                <div className="metric-label">Total PDFs</div>
                 <div className="metric-val">{stats.total}</div>
-                <div className="metric-foot">PDFs created in Vellum</div>
+                <div className="metric-foot">PDFs made so far</div>
               </div>
               <div className="metric-card m-seal">
                 <div className="metric-label">Total Pages</div>
                 <div className="metric-val">{stats.totalPages}</div>
-                <div className="metric-foot">Formatted &amp; paginated</div>
+                <div className="metric-foot">Pages saved</div>
               </div>
               <div className="metric-card m-sage">
-                <div className="metric-label">From Webpages</div>
+                <div className="metric-label">From Links</div>
                 <div className="metric-val">{stats.urlCount}</div>
-                <div className="metric-foot">Clean article exports</div>
+                <div className="metric-foot">Website PDFs</div>
               </div>
               <div className="metric-card m-ochre">
-                <div className="metric-label">From Images</div>
+                <div className="metric-label">From Photos</div>
                 <div className="metric-val">{stats.imgCount}</div>
-                <div className="metric-foot">Multi-image bundles</div>
+                <div className="metric-foot">Photo PDFs</div>
               </div>
             </section>
 
             <section className="overview-mid">
               <div className="card">
                 <div className="card-head">
-                  <h3>Format Mix</h3>
+                  <h3>PDF Summary</h3>
                   <span className="tag tag-neutral">{stats.total} total</span>
                 </div>
                 <div className="card-pad">
                   <div className="mix-bars">
                     <div className="mix-row">
-                      <span>Webpage PDFs</span>
+                      <span>Website PDFs</span>
                       <div className="mix-track">
                         <div className="mix-fill" style={{ width: `${Math.round((stats.urlCount / maxBar) * 100)}%`, background: "var(--seal)" }} />
                       </div>
                       <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{stats.urlCount}</span>
                     </div>
                     <div className="mix-row">
-                      <span>Image Bundles</span>
+                      <span>Photo PDFs</span>
                       <div className="mix-track">
                         <div className="mix-fill" style={{ width: `${Math.round((stats.imgCount / maxBar) * 100)}%`, background: "var(--sage)" }} />
                       </div>
                       <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{stats.imgCount}</span>
                     </div>
                     <div className="mix-row">
-                      <span>A4 Layout</span>
+                      <span>A4 Size</span>
                       <div className="mix-track">
                         <div className="mix-fill" style={{ width: `${Math.round((stats.a4Count / maxBar) * 100)}%`, background: "var(--ink)" }} />
                       </div>
                       <span style={{ textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{stats.a4Count}</span>
                     </div>
                     <div className="mix-row">
-                      <span>Letter Layout</span>
+                      <span>Letter Size</span>
                       <div className="mix-track">
                         <div className="mix-fill" style={{ width: `${Math.round((stats.letterCount / maxBar) * 100)}%`, background: "var(--ochre)" }} />
                       </div>
@@ -707,46 +764,40 @@ export default function WebToPdfStudio() {
 
               <div className="card">
                 <div className="card-head">
-                  <h3>Quick Start</h3>
+                  <h3>Quick Actions</h3>
                 </div>
                 <div className="card-pad">
                   <div className="launch-list">
                     <button
                       type="button"
                       className="launch-item"
-                      onClick={() => {
-                        setStudioMode("url");
-                        setView("studio");
-                      }}
+                      onClick={() => goToProtected("studio", "url")}
                     >
                       <div>
-                        <strong>Webpage to PDF</strong>
-                        <span>Clean article &amp; sharp images</span>
+                        <strong>Website to PDF</strong>
+                        <span>Turn any link into a PDF</span>
                       </div>
                       <span>→</span>
                     </button>
                     <button
                       type="button"
                       className="launch-item"
-                      onClick={() => {
-                        setStudioMode("images");
-                        setView("studio");
-                      }}
+                      onClick={() => goToProtected("studio", "images")}
                     >
                       <div>
-                        <strong>Images to PDF</strong>
-                        <span>Reorder photos into one PDF</span>
+                        <strong>Photos to PDF</strong>
+                        <span>Put your photos in one PDF</span>
                       </div>
                       <span>→</span>
                     </button>
                     <button
                       type="button"
                       className="launch-item"
-                      onClick={() => setView("profile")}
+                      onClick={() => goToProtected("profile")}
                     >
                       <div>
-                        <strong>Personal Defaults</strong>
-                        <span>Save preferred size &amp; style</span>
+                        <strong>My Profile</strong>
+                        <span>Save your PDF settings</span>
                       </div>
                       <span>→</span>
                     </button>
@@ -757,16 +808,23 @@ export default function WebToPdfStudio() {
 
             <section className="card">
               <div className="card-head">
-                <h3>Recent Documents</h3>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setView("history")}>
-                  View History →
+                <h3>Recent PDFs</h3>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => goToProtected("history")}>
+                  See All →
                 </button>
               </div>
               {exportsList.length === 0 ? (
                 <div className="card-pad" style={{ textAlign: "center", padding: "40px 20px", color: "var(--ink-muted)" }}>
-                  <p style={{ margin: "0 0 12px", fontWeight: 600 }}>Your archive is empty.</p>
-                  <button type="button" className="btn btn-seal btn-sm" onClick={() => setView("studio")}>
-                    Create Your First PDF
+                  <p style={{ margin: "0 0 12px", fontWeight: 600 }}>No PDFs yet.</p>
+                  <button
+                    type="button"
+                    className="btn btn-seal btn-sm"
+                    onClick={() => {
+                      if (!user) setAuthModal("register");
+                      else setView("studio");
+                    }}
+                  >
+                    {user ? "Make Your First PDF" : "Sign Up to Start"}
                   </button>
                 </div>
               ) : (
@@ -774,10 +832,10 @@ export default function WebToPdfStudio() {
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>Filename</th>
-                        <th>Source</th>
+                        <th>Name</th>
+                        <th>Type</th>
                         <th>Pages</th>
-                        <th>Layout</th>
+                        <th>Size</th>
                         <th>Date</th>
                       </tr>
                     </thead>
@@ -787,7 +845,7 @@ export default function WebToPdfStudio() {
                           <td style={{ fontWeight: 700 }}>{item.filename}</td>
                           <td>
                             <span className={`tag ${String(item.mode).toUpperCase().includes("URL") ? "tag-seal" : "tag-sage"}`}>
-                              {item.mode}
+                              {String(item.mode).toUpperCase().includes("URL") ? "Website" : "Photos"}
                             </span>
                           </td>
                           <td style={{ fontVariantNumeric: "tabular-nums" }}>{item.pages}</td>
@@ -804,9 +862,8 @@ export default function WebToPdfStudio() {
         )}
 
         {/* ===================== 2. STUDIO ===================== */}
-        {view === "studio" && (
+        {view === "studio" && user && (
           <div className="studio-layout">
-            {/* Left Control Panel */}
             <section className="card studio-controls">
               <div className="card-head">
                 <div className="seg-tabs" role="tablist">
@@ -817,7 +874,7 @@ export default function WebToPdfStudio() {
                     className={`seg-tab ${studioMode === "url" ? "active" : ""}`}
                     onClick={() => setStudioMode("url")}
                   >
-                    Webpage
+                    Website
                   </button>
                   <button
                     type="button"
@@ -826,7 +883,7 @@ export default function WebToPdfStudio() {
                     className={`seg-tab ${studioMode === "images" ? "active" : ""}`}
                     onClick={() => setStudioMode("images")}
                   >
-                    Images
+                    Photos
                   </button>
                 </div>
               </div>
@@ -835,13 +892,13 @@ export default function WebToPdfStudio() {
                 {studioMode === "url" ? (
                   <>
                     <div className="field">
-                      <label htmlFor="urlInput">Website URL</label>
+                      <label htmlFor="urlInput">Website Link</label>
                       <div className="url-row">
                         <input
                           id="urlInput"
                           className="input"
                           type="url"
-                          placeholder="https://example.com/article"
+                          placeholder="https://example.com"
                           value={urlInput}
                           onChange={(e) => setUrlInput(e.target.value)}
                           onKeyDown={(e) => e.key === "Enter" && handleFetchUrl()}
@@ -852,13 +909,13 @@ export default function WebToPdfStudio() {
                           onClick={() => handleFetchUrl()}
                           disabled={fetchingUrl}
                         >
-                          {fetchingUrl ? "Loading..." : "Fetch"}
+                          {fetchingUrl ? "Loading..." : "Load"}
                         </button>
                       </div>
                     </div>
 
                     <div className="chip-row">
-                      <span className="hint" style={{ fontWeight: 600 }}>Examples:</span>
+                      <span className="hint" style={{ fontWeight: 600 }}>Try:</span>
                       <button
                         type="button"
                         className="chip"
@@ -881,7 +938,7 @@ export default function WebToPdfStudio() {
                         checked={includeWebImages}
                         onChange={(e) => setIncludeWebImages(e.target.checked)}
                       />
-                      Include images
+                      Keep website photos
                     </label>
 
                     {urlError && <div className="alert-err">{urlError}</div>}
@@ -889,23 +946,26 @@ export default function WebToPdfStudio() {
                 ) : (
                   <>
                     <div className="field">
-                      <label htmlFor="imgTitle">Document Title</label>
+                      <label htmlFor="imgTitle">PDF Title</label>
                       <input
                         id="imgTitle"
                         className="input"
                         type="text"
                         value={imagesTitle}
                         onChange={(e) => setImagesTitle(e.target.value)}
-                        placeholder="Image Collection"
+                        placeholder="My Photos"
                       />
                     </div>
 
                     <div
                       className={`dropzone ${dragOver ? "dragover" : ""}`}
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => {
+                        if (!requireAuth("Please sign up or sign in to upload photos.")) return;
+                        fileInputRef.current?.click();
+                      }}
                       onDragOver={(e) => {
                         e.preventDefault();
-                        setDragOver(true);
+                        if (user) setDragOver(true);
                       }}
                       onDragLeave={() => setDragOver(false)}
                       onDrop={(e) => {
@@ -920,12 +980,15 @@ export default function WebToPdfStudio() {
                         accept="image/png,image/jpeg,image/webp"
                         multiple
                         hidden
+                        disabled={!user}
                         onChange={(e) => handleFilesSelected(e.target.files)}
                       />
                       <div style={{ fontWeight: 700, fontSize: "0.92rem", color: "var(--ink)" }}>
-                        Drop PNG, JPG or WEBP images
+                        {user ? "Add PNG, JPG, or WEBP photos" : "Sign up to upload photos"}
                       </div>
-                      <div className="hint" style={{ marginTop: 4 }}>or click to select files</div>
+                      <div className="hint" style={{ marginTop: 4 }}>
+                        {user ? "Drop photos here or click to pick files" : "Click to create a free account first"}
+                      </div>
                     </div>
 
                     {images.length > 0 && (
@@ -938,7 +1001,7 @@ export default function WebToPdfStudio() {
                               <div style={{ display: "flex", gap: 3 }}>
                                 <button type="button" className="mini-btn" onClick={() => moveImage(i, -1)} aria-label="Move left">←</button>
                                 <button type="button" className="mini-btn" onClick={() => moveImage(i, 1)} aria-label="Move right">→</button>
-                                <button type="button" className="mini-btn" onClick={() => removeImage(img.id)} aria-label="Remove image">×</button>
+                                <button type="button" className="mini-btn" onClick={() => removeImage(img.id)} aria-label="Remove photo">×</button>
                               </div>
                             </div>
                           </div>
@@ -950,14 +1013,14 @@ export default function WebToPdfStudio() {
 
                 <div style={{ borderTop: "1px solid var(--line)", paddingTop: 14, marginTop: 4 }}>
                   <div className="field">
-                    <label htmlFor="pdfFilename">Filename</label>
+                    <label htmlFor="pdfFilename">File Name</label>
                     <input
                       id="pdfFilename"
                       className="input"
                       type="text"
                       value={filename}
                       onChange={(e) => setFilename(e.target.value)}
-                      placeholder="vellum-document"
+                      placeholder="my-pdf"
                     />
                   </div>
 
@@ -965,12 +1028,12 @@ export default function WebToPdfStudio() {
                     <div className="field">
                       <label htmlFor="pdfSize">Page Size</label>
                       <select id="pdfSize" className="select" value={pageSize} onChange={(e) => setPageSize(e.target.value)}>
-                        <option value="a4">A4 (210 × 297 mm)</option>
-                        <option value="letter">US Letter</option>
+                        <option value="a4">A4</option>
+                        <option value="letter">Letter</option>
                       </select>
                     </div>
                     <div className="field">
-                      <label htmlFor="pdfOrient">Orientation</label>
+                      <label htmlFor="pdfOrient">Layout</label>
                       <select id="pdfOrient" className="select" value={orientation} onChange={(e) => setOrientation(e.target.value)}>
                         <option value="portrait">Portrait</option>
                         <option value="landscape">Landscape</option>
@@ -980,19 +1043,19 @@ export default function WebToPdfStudio() {
 
                   <div className="grid-2">
                     <div className="field">
-                      <label htmlFor="pdfMargin">Margins</label>
+                      <label htmlFor="pdfMargin">Spacing</label>
                       <select id="pdfMargin" className="select" value={margin} onChange={(e) => setMargin(e.target.value)}>
-                        <option value="narrow">Narrow (10 mm)</option>
-                        <option value="normal">Normal (16 mm)</option>
-                        <option value="wide">Wide (24 mm)</option>
+                        <option value="narrow">Small</option>
+                        <option value="normal">Normal</option>
+                        <option value="wide">Wide</option>
                       </select>
                     </div>
                     <div className="field">
-                      <label htmlFor="pdfTheme">Typography</label>
+                      <label htmlFor="pdfTheme">Text Style</label>
                       <select id="pdfTheme" className="select" value={theme} onChange={(e) => setTheme(e.target.value)}>
-                        <option value="modern">Modern Sans</option>
-                        <option value="editorial">Editorial Serif</option>
-                        <option value="minimal">Minimal Clean</option>
+                        <option value="modern">Clean</option>
+                        <option value="editorial">Classic</option>
+                        <option value="minimal">Simple</option>
                       </select>
                     </div>
                   </div>
@@ -1003,7 +1066,7 @@ export default function WebToPdfStudio() {
                       checked={includeFooter}
                       onChange={(e) => setIncludeFooter(e.target.checked)}
                     />
-                    Add page numbers &amp; footer
+                    Add page numbers
                   </label>
                 </div>
 
@@ -1014,22 +1077,29 @@ export default function WebToPdfStudio() {
                     onClick={handleDownloadPdf}
                     disabled={exporting}
                   >
-                    {exporting ? `Preparing... ${exportProgress}%` : "Download PDF"}
+                    {exporting ? `Making PDF... ${exportProgress}%` : "Download PDF"}
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => window.print()}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      if (!requireAuth("Please sign up or sign in to print a PDF.")) return;
+                      window.print();
+                    }}
+                  >
                     Print
                   </button>
                 </div>
               </div>
             </section>
 
-            {/* Right Document Preview Sheet (FIXED: natural height, zero spill!) */}
+            {/* Right Live Preview */}
             <section className="card">
               <div className="card-head">
-                <h3>Document Preview</h3>
+                <h3>PDF Preview</h3>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   <span className="tag tag-neutral">{pageSize.toUpperCase()} • {orientation}</span>
-                  {(studioMode === "url" ? Boolean(webDoc) : images.length > 0) && (
+                  {user && (studioMode === "url" ? Boolean(webDoc) : images.length > 0) && (
                     <span className="tag tag-sage">Ready</span>
                   )}
                 </div>
@@ -1055,7 +1125,7 @@ export default function WebToPdfStudio() {
                               <figure key={idx} className="paper-img-wrap">
                                 <img
                                   src={`/api/proxy-image?url=${encodeURIComponent(b.src)}${refParam}`}
-                                  alt={b.alt || "Article image"}
+                                  alt={b.alt || "Website photo"}
                                   loading="lazy"
                                 />
                                 {b.alt && <figcaption className="paper-cap">{b.alt}</figcaption>}
@@ -1094,16 +1164,20 @@ export default function WebToPdfStudio() {
                           <VellumLogo size={48} />
                         </div>
                         <div style={{ fontWeight: 700, fontSize: "1rem", color: "var(--ink)", marginBottom: 6 }}>
-                          Paste a link to begin
+                          {user ? "Paste a link to start" : "Sign up to make a PDF"}
                         </div>
-                        <div>Enter a public URL on the left and click <strong>Fetch</strong> to preview a clean, readable PDF.</div>
+                        <div>
+                          {user
+                            ? "Add a website link on the left and click Load to see your PDF here."
+                            : "Create a free account first, then paste any link to see your PDF preview."}
+                        </div>
                       </div>
                     )
                   ) : images.length > 0 ? (
                     <>
                       <div className="paper-head">
-                        <h2 className="paper-title">{imagesTitle || "Image Collection"}</h2>
-                        <p className="paper-sub">{images.length} page(s) • One image per page</p>
+                        <h2 className="paper-title">{imagesTitle || "My Photos"}</h2>
+                        <p className="paper-sub">{images.length} page(s) • One photo per page</p>
                       </div>
                       {images.map((img, i) => (
                         <figure key={img.id} className="paper-img-wrap">
@@ -1126,9 +1200,13 @@ export default function WebToPdfStudio() {
                         <VellumLogo size={48} />
                       </div>
                       <div style={{ fontWeight: 700, fontSize: "1rem", color: "var(--ink)", marginBottom: 6 }}>
-                        No images added yet
+                        {user ? "No photos added yet" : "Sign up to upload photos"}
                       </div>
-                      <div>Drop PNG, JPG or WEBP files on the left to build your PDF.</div>
+                      <div>
+                        {user
+                          ? "Add PNG, JPG, or WEBP photos on the left to build your PDF."
+                          : "Create a free account first to upload photos and download a PDF."}
+                      </div>
                     </div>
                   )}
                 </article>
@@ -1146,7 +1224,7 @@ export default function WebToPdfStudio() {
                   className="input"
                   style={{ maxWidth: 320, padding: "8px 12px" }}
                   type="search"
-                  placeholder="Search filename or URL..."
+                  placeholder="Search PDF name or link..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -1159,17 +1237,17 @@ export default function WebToPdfStudio() {
                       style={{ padding: "5px 12px", fontSize: "0.78rem" }}
                       onClick={() => setModeFilter(f)}
                     >
-                      {f === "ALL" ? "All" : f === "URL" ? "Webpage" : "Images"}
+                      {f === "ALL" ? "All" : f === "URL" ? "Website" : "Photos"}
                     </button>
                   ))}
                 </div>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <span className="tag tag-neutral">{filteredHistory.length} items</span>
+                <span className="tag tag-neutral">{filteredHistory.length} PDFs</span>
                 <button
                   type="button"
                   className="btn btn-danger btn-sm"
-                  disabled={exportsList.length === 0}
+                  disabled={!user || exportsList.length === 0}
                   onClick={handleClearAllExports}
                 >
                   Clear All
@@ -1177,11 +1255,23 @@ export default function WebToPdfStudio() {
               </div>
             </div>
 
-            {filteredHistory.length === 0 ? (
+            {!user ? (
               <div className="card-pad" style={{ textAlign: "center", padding: "56px 20px", color: "var(--ink-muted)" }}>
-                <div style={{ fontWeight: 700, fontSize: "0.96rem", marginBottom: 6 }}>No documents found</div>
+                <div style={{ fontWeight: 700, fontSize: "0.96rem", color: "var(--ink)", marginBottom: 6 }}>
+                  Sign up to save your PDF history
+                </div>
                 <div style={{ fontSize: "0.84rem", marginBottom: 14 }}>
-                  {exportsList.length === 0 ? "PDFs you create in Studio will be listed here." : "Try clearing your search or filter."}
+                  All PDFs you make will show up here after you sign in.
+                </div>
+                <button type="button" className="btn btn-seal btn-sm" onClick={() => setAuthModal("register")}>
+                  Sign Up
+                </button>
+              </div>
+            ) : filteredHistory.length === 0 ? (
+              <div className="card-pad" style={{ textAlign: "center", padding: "56px 20px", color: "var(--ink-muted)" }}>
+                <div style={{ fontWeight: 700, fontSize: "0.96rem", marginBottom: 6 }}>No PDFs found</div>
+                <div style={{ fontSize: "0.84rem", marginBottom: 14 }}>
+                  {exportsList.length === 0 ? "PDFs you make in Studio will appear here." : "Try another search word."}
                 </div>
                 <button type="button" className="btn btn-seal btn-sm" onClick={() => setView("studio")}>
                   Open Studio
@@ -1192,10 +1282,10 @@ export default function WebToPdfStudio() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Filename</th>
-                      <th>Source</th>
+                      <th>Name</th>
+                      <th>Type</th>
                       <th>Pages</th>
-                      <th>Layout</th>
+                      <th>Size</th>
                       <th>Link</th>
                       <th>Date</th>
                       <th style={{ textAlign: "right" }}>Action</th>
@@ -1207,7 +1297,7 @@ export default function WebToPdfStudio() {
                         <td style={{ fontWeight: 700 }}>{item.filename}</td>
                         <td>
                           <span className={`tag ${String(item.mode).toUpperCase().includes("URL") ? "tag-seal" : "tag-sage"}`}>
-                            {item.mode}
+                            {String(item.mode).toUpperCase().includes("URL") ? "Website" : "Photos"}
                           </span>
                         </td>
                         <td style={{ fontVariantNumeric: "tabular-nums" }}>{item.pages}</td>
@@ -1246,22 +1336,22 @@ export default function WebToPdfStudio() {
           </section>
         )}
 
-        {/* ===================== 4. PROFILE (Zero DB clutter) ===================== */}
+        {/* ===================== 4. PROFILE ===================== */}
         {view === "profile" && (
           <>
             {!user ? (
-              <section className="card" style={{ maxWidth: 580, margin: "24px auto", textAlign: "center" }}>
+              <section className="card" style={{ maxWidth: 540, margin: "24px auto", textAlign: "center" }}>
                 <div className="card-pad" style={{ padding: "44px 32px" }}>
                   <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
                     <VellumLogo size={52} />
                   </div>
                   <h2 style={{ margin: "0 0 8px", fontSize: "1.45rem", fontWeight: 800 }}>Sign in to Vellum</h2>
                   <p style={{ margin: "0 0 22px", color: "var(--ink-soft)", fontSize: "0.92rem" }}>
-                    Save your personal PDF defaults, customize your profile, and keep your export history across sessions.
+                    Create a free account to add links, upload photos, save your PDF settings, and view your history.
                   </p>
                   <div style={{ display: "flex", gap: 10, justifyContent: "center", flexWrap: "wrap" }}>
                     <button type="button" className="btn btn-seal" onClick={() => setAuthModal("register")}>
-                      Create Account
+                      Sign Up
                     </button>
                     <button type="button" className="btn btn-ghost" onClick={() => setAuthModal("login")}>
                       Sign In
@@ -1285,7 +1375,7 @@ export default function WebToPdfStudio() {
                       </div>
                       <div style={{ color: "#d4dcd9", fontSize: "0.88rem", marginTop: 3 }}>{user.email}</div>
                       <div style={{ color: "#9eb0aa", fontSize: "0.78rem", marginTop: 4 }}>
-                        Joined {formatShortDate(user.createdAt)} • {stats.total} document(s)
+                        Joined {formatShortDate(user.createdAt)} • {stats.total} PDF(s)
                       </div>
                     </div>
                   </div>
@@ -1302,7 +1392,7 @@ export default function WebToPdfStudio() {
                 <div className="profile-grid">
                   <div className="card">
                     <div className="card-head">
-                      <h3>Profile &amp; PDF Defaults</h3>
+                      <h3>My Info &amp; PDF Settings</h3>
                     </div>
                     <form className="card-pad" onSubmit={handleSaveProfile}>
                       <div className="grid-2">
@@ -1323,12 +1413,12 @@ export default function WebToPdfStudio() {
                       </div>
 
                       <div className="field">
-                        <label htmlFor="profBio">Bio</label>
+                        <label htmlFor="profBio">About You</label>
                         <textarea
                           id="profBio"
                           className="input"
                           rows={2}
-                          placeholder="Short note about you..."
+                          placeholder="Write a short note..."
                           value={profBio}
                           onChange={(e) => setProfBio(e.target.value)}
                           maxLength={220}
@@ -1336,7 +1426,7 @@ export default function WebToPdfStudio() {
                       </div>
 
                       <div className="field">
-                        <label>Avatar Color</label>
+                        <label>Profile Color</label>
                         <div style={{ display: "flex", gap: 8 }}>
                           {ACCENT_COLORS.map((hex) => (
                             <button
@@ -1358,17 +1448,17 @@ export default function WebToPdfStudio() {
                       </div>
 
                       <div style={{ borderTop: "1px solid var(--line)", marginTop: 14, paddingTop: 14 }}>
-                        <div style={{ fontWeight: 700, fontSize: "0.86rem", marginBottom: 10 }}>Default Studio Settings</div>
+                        <div style={{ fontWeight: 700, fontSize: "0.86rem", marginBottom: 10 }}>Default PDF Settings</div>
                         <div className="grid-2">
                           <div className="field">
                             <label htmlFor="defPageSize">Page Size</label>
                             <select id="defPageSize" className="select" value={defPageSize} onChange={(e) => setDefPageSize(e.target.value)}>
                               <option value="a4">A4</option>
-                              <option value="letter">US Letter</option>
+                              <option value="letter">Letter</option>
                             </select>
                           </div>
                           <div className="field">
-                            <label htmlFor="defOrient">Orientation</label>
+                            <label htmlFor="defOrient">Layout</label>
                             <select id="defOrient" className="select" value={defOrientation} onChange={(e) => setDefOrientation(e.target.value)}>
                               <option value="portrait">Portrait</option>
                               <option value="landscape">Landscape</option>
@@ -1378,19 +1468,19 @@ export default function WebToPdfStudio() {
 
                         <div className="grid-2">
                           <div className="field">
-                            <label htmlFor="defMargin">Margins</label>
+                            <label htmlFor="defMargin">Spacing</label>
                             <select id="defMargin" className="select" value={defMargin} onChange={(e) => setDefMargin(e.target.value)}>
-                              <option value="narrow">Narrow</option>
+                              <option value="narrow">Small</option>
                               <option value="normal">Normal</option>
                               <option value="wide">Wide</option>
                             </select>
                           </div>
                           <div className="field">
-                            <label htmlFor="defTheme">Typography</label>
+                            <label htmlFor="defTheme">Text Style</label>
                             <select id="defTheme" className="select" value={defTheme} onChange={(e) => setDefTheme(e.target.value)}>
-                              <option value="modern">Modern Sans</option>
-                              <option value="editorial">Editorial Serif</option>
-                              <option value="minimal">Minimal Clean</option>
+                              <option value="modern">Clean</option>
+                              <option value="editorial">Classic</option>
+                              <option value="minimal">Simple</option>
                             </select>
                           </div>
                         </div>
@@ -1398,11 +1488,11 @@ export default function WebToPdfStudio() {
                         <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 16 }}>
                           <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: "0.82rem", fontWeight: 600 }}>
                             <input type="checkbox" checked={defFooter} onChange={(e) => setDefFooter(e.target.checked)} />
-                            Include page footer
+                            Add page numbers
                           </label>
                           <label style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: "0.82rem", fontWeight: 600 }}>
                             <input type="checkbox" checked={defImages} onChange={(e) => setDefImages(e.target.checked)} />
-                            Include images by default
+                            Keep website photos
                           </label>
                         </div>
                       </div>
@@ -1441,7 +1531,10 @@ export default function WebToPdfStudio() {
       {authModal && (
         <AuthModal
           initialMode={authModal}
-          onClose={() => setAuthModal(null)}
+          onClose={() => {
+            setAuthModal(null);
+            setPendingAction(null);
+          }}
           onSuccess={handleAuthSuccess}
         />
       )}
@@ -1451,6 +1544,7 @@ export default function WebToPdfStudio() {
           {toast}
         </div>
       )}
-    </div>
+      </div>
+    </>
   );
 }

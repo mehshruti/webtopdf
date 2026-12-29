@@ -44,8 +44,8 @@ export function AuthModal({ initialMode = "login", onClose, onSuccess }) {
         <h2 style={{ margin: 0, fontSize: "1.34rem", fontWeight: 800 }}>Welcome to Vellum</h2>
         <p style={{ margin: "4px 0 0", fontSize: "0.84rem", color: "var(--ink-soft)" }}>
           {tab === "login"
-            ? "Sign in to access your saved PDF history and preferences."
-            : "Create your account to keep your history and defaults synced."}
+            ? "Sign in to make PDFs and see your saved history."
+            : "Create a free account to add links, upload photos, and make PDFs."}
         </p>
 
         <div className="auth-switch">
