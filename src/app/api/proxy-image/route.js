@@ -1,9 +1,14 @@
+import { getAuthUserFromRequest } from "@/lib/authStore";
 import { NextResponse } from "next/server";
 import { safePublicUrl } from "@/lib/urlGuard";
 
 const MAX_BYTES = 5 * 1024 * 1024; // 5 MB safety limit
 
 export async function GET(req) {
+  const user = await getAuthUserFromRequest(req);
+  if (!user) {
+    return new NextResponse("Please sign in first", { status: 401 });
+  }
   const rawUrl = req.nextUrl.searchParams.get("url");
   const rawRef = req.nextUrl.searchParams.get("ref");
   const parsed = safePublicUrl(rawUrl);

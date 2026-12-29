@@ -17,9 +17,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata = {
-  title: "Vellum — Web & Image to PDF Studio",
+  title: "Vellum — Website & Photo to PDF Maker",
   description:
-    "Transform public webpages and image collections into crisp, print-ready PDFs with live document preview, history, and personal defaults."
+    "Turn any website link or photo into a clean, easy-to-read PDF with live preview, history, and saved settings."
 };
 
 export default function RootLayout({ children }) {
